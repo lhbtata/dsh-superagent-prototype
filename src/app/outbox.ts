@@ -8,11 +8,17 @@ import type { Store } from './store.ts'
 
 export interface OutboxHost {
   readonly store: Pick<Store, 'atomic' | 'receipts'>
-  readonly effects: Pick<Effects, 'enqueue' | 'cancel' | 'handle' | 'idle'>
+  readonly effects: Pick<Effects, 'enqueue' | 'cancel' | 'handle' | 'idle' | 'attempts'>
   readonly sources: Pick<SourceRegistry, 'instance' | 'channelAllowed' | 'send'>
   readonly commands: Commands
   paused(): boolean
 }
+
+/**
+ * How many failed attempts a message gets before it settles as dropped instead of retrying forever.
+ * Retries back off from 5 seconds to 5 minutes, so the cap spans roughly an hour of refused delivery.
+ */
+export const MAX_REPLY_ATTEMPTS = 20
 
 /**
  * Persists outbound channel messages as receipts and delivers them sequentially through `Effects` and `SourceRegistry`.
@@ -41,6 +47,8 @@ export class Outbox implements OutboxPort {
     const receipt = store.receipts.get(id)
     if (receipt?.status !== 'pending') return
     if (!sources.instance(receipt.channel.source)?.enabled) throw new Later('The Source is off or not installed')
+    // A conversation that keeps refusing a message stops retrying it; the receipt settles so the queue moves on and the panel shows why.
+    if (this.host.effects.attempts('reply', id) >= MAX_REPLY_ATTEMPTS) { store.receipts.settle(receipt, 'deliveryFailed'); return }
     // Hold later messages for the same ticket and conversation behind an earlier pending message until it exceeds the failure threshold.
     if (store.receipts.behind(id, FAILURES_BEFORE_ERROR)) throw new Later('An earlier message of this ticket to this conversation waits')
     if (!sources.channelAllowed(receipt.channel)) { store.receipts.settle(receipt, 'channelIgnored'); return }

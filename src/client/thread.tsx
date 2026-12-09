@@ -2,21 +2,21 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { ApiError, usePoll, type ThreadPageView, type TriggerRow } from './api.ts'
 import { Button, DisclosureRow, Icon, Tag } from './controls.tsx'
-import { decisionMark } from './marks.ts'
+import { decisionMark, isRouted } from './marks.ts'
 import { useAction, usePanel } from './provider.tsx'
 import { DecisionLine, Earlier, TicketLine, automatedRuns } from './rows.tsx'
 import { actorName, errorText, readableMarkers, reasonLabel, valueLabel, when, type T } from './text.ts'
 import { ActionLink, ClampText, ConfirmButton, Hint, LoadState, PageHead, Section, When } from './widgets.tsx'
 
-/** Disposition tags for a Trigger; omits `ignore` (the common case) and suppresses fanout tags when every target Ticket is already listed in `subscribed`. */
+/** Disposition tags for a Trigger; omits `ignore` (the common case, except a routed one) and suppresses fanout tags when every target Ticket is already listed in `subscribed`. */
 function triggerTags(t: T, trigger: TriggerRow, subscribed?: Set<string>): ReactNode {
   const d = trigger.disposition
   const tags: ReactNode[] = []
   if (d.queued) tags.push(<Tag key="q" tone="info">{t('dispositionQueued')}</Tag>)
   else if (d.evaluating) tags.push(<Tag key="e" tone="info">{t('dispositionEvaluating')}</Tag>)
   else if (d.filtered) tags.push(<Tag key="f" tone="neutral">{t('tagFiltered', { reason: reasonLabel(t, d.filtered) })}</Tag>)
-  else if (d.decision && d.decision.outcome !== 'ignore') {
-    const { tone, label } = decisionMark(t, d.decision.outcome)
+  else if (d.decision && (d.decision.outcome !== 'ignore' || isRouted(d.decision.reason))) {
+    const { tone, label } = decisionMark(t, d.decision.outcome, d.decision.reason)
     tags.push(<Tag key="d" tone={tone}>{label}</Tag>)
   }
   if (d.delivered) tags.push(<Tag key="o" tone="info" title={t('dispositionDeliveredHint')}>{t('dispositionDelivered')}</Tag>)

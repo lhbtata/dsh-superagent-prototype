@@ -78,7 +78,7 @@ export function ThreadLine({ thread, ticketId, context }: { thread: ThreadRow; t
 export function DecisionLine({ decision }: { decision: DecisionRow }) {
   const { t, navigate } = usePanel()
   const matched = decision.rules.filter(rule => rule.matched).map(rule => rule.name)
-  const mark = decisionMark(t, decision.outcome)
+  const mark = decisionMark(t, decision.outcome, decision.reason)
   const preview = readableMarkers(t, decision.preview)
   const reason = decision.reason ? reasonLabel(t, decision.reason) : ''
   const open = () => decision.ticketId ? navigate({ page: 'execution', id: decision.ticketId })
