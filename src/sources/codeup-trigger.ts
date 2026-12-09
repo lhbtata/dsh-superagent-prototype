@@ -69,6 +69,26 @@ export const CodeupCommentSchema = z.looseObject({
 })
 export type CodeupComment = z.infer<typeof CodeupCommentSchema>
 
+/**
+ * A comment as the API that lists the comments of a change request answers it: the text is a JSON string that holds
+ * the markup of the comment, and a reply to a comment comes as a child of it.
+ */
+export const CodeupRawCommentSchema = z.looseObject({
+  author: CodeupUserSchema.nullish(),
+  child_comments_list: z.array(z.unknown()).nullish(),
+  comment_biz_id: z.string().nullish(),
+  comment_time: z.string().nullish(),
+  comment_type: z.string().nullish(),
+  content: z.string().nullish(),
+  filePath: z.string().nullish(),
+  is_deleted: z.boolean().nullish(),
+  last_edit_time: z.string().nullish(),
+  line_number: z.number().nullish(),
+  resolved: z.boolean().nullish(),
+  state: z.string().nullish(),
+})
+export type CodeupRawComment = z.infer<typeof CodeupRawCommentSchema>
+
 /** The change request a comment belongs to. */
 export interface CodeupChangeRequestRef {
   localId: string | number
@@ -129,6 +149,51 @@ export function codeupDescription(request: { description?: string | null | undef
   if (typeof html !== 'string') return description
   return html.replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
     .replace(/\s+/g, ' ').trim()
+}
+
+/**
+ * The text of a comment. Codeup answers a rich text comment as a JSON string that holds the markup in `htmlValue`;
+ * a plain comment is used as it is.
+ */
+export function codeupCommentText(content?: string | null): string {
+  const raw = content ?? ''
+  if (!raw.trim().startsWith('{')) return raw
+  let html: unknown
+  try { html = (JSON.parse(raw) as { htmlValue?: unknown }).htmlValue } catch { return raw }
+  if (typeof html !== 'string') return raw
+  return html.replace(/<br\s*\/?>/gi, '\n').replace(/<\/p>/gi, '\n').replace(/<[^>]*>/g, '')
+    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim()
+}
+
+/**
+ * The comments of a change request as the conversation it holds: every comment of the list and every reply under it,
+ * each with the text of the comment, the author and the time it was written.
+ */
+export function codeupComments(payload: unknown): CodeupComment[] {
+  const roots = Array.isArray(payload) ? payload : []
+  const comments: CodeupComment[] = []
+  const walk = (raw: unknown): void => {
+    const parsed = CodeupRawCommentSchema.safeParse(raw)
+    if (!parsed.success) return
+    const comment = parsed.data
+    comments.push({
+      id: comment.comment_biz_id ?? '',
+      body: codeupCommentText(comment.content),
+      author: comment.author,
+      commentType: comment.comment_type ?? undefined,
+      state: comment.state ?? undefined,
+      resolved: comment.resolved ?? undefined,
+      deleted: comment.is_deleted ?? undefined,
+      commentTime: comment.comment_time ?? undefined,
+      lastEditTime: comment.last_edit_time ?? undefined,
+      filePath: comment.filePath ?? undefined,
+      line: comment.line_number ?? undefined,
+    })
+    for (const child of comment.child_comments_list ?? []) walk(child)
+  }
+  for (const root of roots) walk(root)
+  return comments.filter(comment => comment.id !== '')
 }
 
 /**

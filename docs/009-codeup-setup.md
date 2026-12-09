@@ -95,9 +95,11 @@ Values for the management API (`http://127.0.0.1:3082/orchestrator/api/`, header
 }
 ```
 
-`observeComments` is off because Codeup's OpenAPI has no endpoint that reads the comments of a change request (every
-variant answered 404 on 2026-11-28). The number of comments is read all the same, and the agent's own replies are
-posted to the change request; it just cannot see what a human wrote there.
+`observeComments` is on since 2026-12-08: the comments of a change request are read with a POST on
+`…/changeRequests/<id>/comments/list` (the endpoint was found on 2026-12-09 in the official Yunxiao MCP server; a
+plain GET on `…/comments` answers 404, which is why the 2026-11-28 probe missed it). The Source reads the comments of
+every open change request, the ones the agent opened included, so a reply written on the agent's own change request is
+received too.
 
 The GitHub Source was switched off in the same save, so the deployment has exactly one code host.
 
@@ -221,11 +223,12 @@ migration is out of scope for the pilot and is left to a person.
   --query perPage=50`, and JSON is filtered on the TypeScript side.
 - The CLI percent-encodes every `--query` value itself, so a value must be passed as it is: a pre-encoded date
   arrives twice encoded (`2026-11-28T03%3A56%3A29.144Z`) and the API answers 400.
-- **There is no endpoint that reads the comments of a change request.** Every variant answered 404 on 2026-11-28
-  (`…/changeRequests/<id>/comments` with GET and POST, the GitLab-shaped path on `openapi-rdc`, and the web path on
-  `codeup.aliyun.com`). The Source therefore reads the change request and its comment counts instead of the comments,
-  and `observeComments` is off. The reply path works: a comment is posted with `content` and
-  `comment_type=GLOBAL_COMMENT`.
+- **The comments of a change request are read with a POST on `…/changeRequests/<id>/comments/list`**, the body being
+  `{"commentType":"GLOBAL_COMMENT","state":"OPENED"}` (found on 2026-12-09 in the official Yunxiao MCP server, and
+  verified against the live token). A plain GET on `…/comments` answers 404, so a probe of the wrong method misses it.
+  The answer holds the comments and the replies under them; the text of a comment is a JSON string that carries the
+  markup in `htmlValue`. `resolved` filters the comments, so it is left out; `INLINE_COMMENT` (the comments on a line
+  of the diff) is not read yet.
 - The list of change requests is organization-wide; the repository is named by the `projectIds` query parameter. The
   `state` filter takes the lowercase values `opened`, `closed`, `merged` and `all`; any other casing is ignored and
   returns everything.

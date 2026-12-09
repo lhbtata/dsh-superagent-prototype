@@ -92,7 +92,7 @@ export const codeupKind: SourceKind<CodeupConfig> = {
       key: 'observeComments',
       type: 'switch',
       label: { zh: '接收评论', en: 'Receive comments' },
-      hint: { zh: '打开后，变更请求上新建的评论也会收到。云效的 OpenAPI 目前没有列出评论的读取接口，所以默认关闭；变更请求上的评论条数仍会读到。', en: 'New comments on the change requests are received too. Codeup’s OpenAPI lists no endpoint that reads the comments of a change request, so this is off by default; the number of comments is read all the same.' },
+      hint: { zh: '打开后，变更请求上新建的评论也会收到，包括智能体自己提的变更请求上的回复；只从打开的时候开始，不读以前的。', en: 'New comments on the change requests are received too, the replies on the change requests the agent opened included; it starts when switched on, and earlier comments are not read.' },
     },
   ],
   health: ['codeup'],
@@ -291,12 +291,56 @@ async function pollThreads(ctx: SourceContext, round: Round, config: CodeupConfi
   }, thread => round.dropped.includes(thread.ref.id))
 }
 
+/**
+ * Reads the comments of the open change requests of the repository. The change requests of the agent itself are read
+ * too: a person answers the agent in the comments of the change request the agent opened, so those comments are the
+ * ones that carry the review.
+ */
+async function pollOpenComments(ctx: SourceContext, round: Round, config: CodeupConfig): Promise<void> {
+  if (!config.observeComments) return
+  const commands = ctx.commands.withSignal(round.signal)
+  const { repositoryId } = codeupIdentifiers(commands)
+  let requests: CodeupChangeRequest[]
+  try {
+    requests = await readChangeRequests(commands, [`projectIds=${repositoryId}`, 'state=opened', 'orderBy=created_at', 'sort=asc'])
+  } catch (error) {
+    round.failures.push(`open change requests: ${String(error)}`)
+    return
+  }
+  const login = ctx.deployment.account.login
+  for (const request of requests) {
+    if (stopped(ctx, round)) return
+    const localId = String(request.localId)
+    try {
+      const checkpoint = commentCursor(localId)
+      const since = ctx.state.get(checkpoint) ?? request.createdAt ?? round.started
+      const comments = await readComments(commands, localId)
+      for (const comment of comments) {
+        if (stopped(ctx, round)) throw new Error('The Codeup Source stopped during the poll')
+        const at = Date.parse(comment.lastEditTime ?? comment.commentTime ?? '')
+        if (Number.isFinite(at) && at < Date.parse(since)) continue
+        if (isAgentAccount(comment.author, login)) continue
+        if (comment.deleted) continue
+        const trigger = commentTrigger(comment, { localId, detailUrl: request.detailUrl, sourceBranch: request.sourceBranch }, login)
+        if (trigger.text) await ctx.receive(trigger)
+        round.count += 1
+      }
+      ctx.state.set(checkpoint, cursorAt(round.started))
+    } catch (error) {
+      const status = codeupStatus(error)
+      if (status === 404 || status === 410) continue
+      round.failures.push(`#${localId} comments: ${String(error)}`)
+    }
+  }
+}
+
 /** Polls once and reports how the Source is doing. */
 export async function pollRound(ctx: SourceContext, signal?: AbortSignal): Promise<number> {
   const round = newRound(signal)
   const config = ctx.config<CodeupConfig>(SOURCE)
   if (!config) return 60
   await pollChangeRequests(ctx, round, config)
+  await pollOpenComments(ctx, round, config)
   await pollThreads(ctx, round, config)
   if (round.failures.length) throw new Error(`${round.failures.length} Codeup reads failed: ${round.failures.slice(0, 3).join('; ')}`)
   const dropped = round.dropped.length ? `; gone on Codeup: ${round.dropped.join(', ')}` : ''
