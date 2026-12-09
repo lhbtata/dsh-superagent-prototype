@@ -51,7 +51,14 @@ const DECISION_MARKS: Record<Outcome, Omit<Mark, 'label'>> = {
   stop: { dot: 'idle', icon: 'stop', tone: 'danger' }, ignore: { dot: 'idle', icon: 'dismiss', tone: 'neutral' },
   unavailable: { dot: 'warning', icon: 'alert', tone: 'warning' }, wouldAccept: { dot: 'idle', icon: 'dismiss', tone: 'warning' },
 }
-/** Maps a Decision outcome to its visual mark, distinguishing `wouldAccept` (an ignore that observe mode would have accepted). */
-export function decisionMark(t: T, outcome: Outcome): Mark {
+/** True when a decision handed the Trigger to a Ticket rather than dropping it; such an ignore reads as routed, not ignored. */
+export const isRouted = (reason: DecisionRow['reason'] | undefined): boolean =>
+  !!reason && reason.some(item => item.code === 'routed')
+/**
+ * Maps a Decision outcome to its visual mark, distinguishing `wouldAccept` (an ignore that observe mode would have accepted)
+ * and a routed ignore (the Trigger went to a Ticket, so it was handed over rather than ignored).
+ */
+export function decisionMark(t: T, outcome: Outcome, reason?: DecisionRow['reason']): Mark {
+  if (outcome === 'ignore' && isRouted(reason)) return { label: t('decision.routed'), tone: 'info', dot: 'done', icon: 'inbox' }
   return { ...DECISION_MARKS[outcome], label: outcome === 'wouldAccept' ? t('wouldAccept') : valueLabel(t, 'decision', outcome) }
 }

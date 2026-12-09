@@ -2,7 +2,7 @@
 import { z } from 'zod'
 import type { Commands, Tally } from '../infra/commands.ts'
 import type { ContextMessage, ThreadContext } from './kind.ts'
-import { CodeupChangeRequestSchema, CodeupCommentSchema, codeupAccountName, codeupDescription, isHumanLogin, type CodeupChangeRequest, type CodeupComment } from './codeup-trigger.ts'
+import { CodeupChangeRequestSchema, codeupAccountName, codeupComments, codeupDescription, isHumanLogin, type CodeupChangeRequest, type CodeupComment } from './codeup-trigger.ts'
 import type { CodeupConfig } from './codeup.ts'
 
 /**
@@ -32,9 +32,19 @@ export const codeupChangeRequestsPath = (organizationId: string): string =>
 export const codeupChangeRequestPath = (organizationId: string, repositoryId: string, localId: string | number): string =>
   `${CODEUP_API_BASE}/organizations/${organizationId}/repositories/${repositoryId}/changeRequests/${localId}`
 
-/** The path of the comments of one change request. */
+/**
+ * The path of the comments of one change request. A comment is posted on `…/comments`; the comments that are already
+ * there are listed by a POST on `…/comments/list` (verified against a live token on 2026-12-09).
+ */
 export const codeupCommentsPath = (organizationId: string, repositoryId: string, localId: string | number): string =>
   `${codeupChangeRequestPath(organizationId, repositoryId, localId)}/comments`
+
+/** The path that lists the comments of one change request. */
+export const codeupCommentListPath = (organizationId: string, repositoryId: string, localId: string | number): string =>
+  `${codeupChangeRequestPath(organizationId, repositoryId, localId)}/comments/list`
+
+/** The body the endpoint that lists the comments of a change request takes. */
+export const CODEUP_COMMENT_LIST_BODY = { commentType: 'GLOBAL_COMMENT', state: 'OPENED' } as const
 
 /** The organization the deployment works in; Codeup addresses every path by it. */
 export const codeupOrganization = (commands: Commands): string => {
@@ -78,10 +88,18 @@ export async function readChangeRequests(commands: Commands, query: readonly str
   return codeupCommands(commands).codeupPages(CodeupChangeRequestSchema, codeupChangeRequestsPath(organizationId), query, tally)
 }
 
-/** Reads the comments of one change request of the repository the deployment works in. */
+/**
+ * Reads the comments of one change request of the repository the deployment works in. The endpoint answers a POST
+ * with the comments and the replies under them; every one of them is a comment of the conversation.
+ */
 export async function readComments(commands: Commands, localId: string | number, tally?: Tally): Promise<CodeupComment[]> {
   const { organizationId, repositoryId } = codeupIdentifiers(commands)
-  return codeupCommands(commands).codeupPages(CodeupCommentSchema, codeupCommentsPath(organizationId, repositoryId, localId), [], tally)
+  const body = await codeupCommands(commands).codeupApi(z.unknown(),
+    codeupCommentListPath(organizationId, repositoryId, localId),
+    '--method', 'POST', '--json', JSON.stringify(CODEUP_COMMENT_LIST_BODY))
+  // The tally counts the items the schema rejected; a comment that does not parse is dropped by `codeupComments`.
+  void tally
+  return codeupComments(body)
 }
 
 /** The fields of a change request the agent reads to know what it works on. */
@@ -148,19 +166,19 @@ export async function readCodeup(commands: Commands, resource: string): Promise<
   const localId = matched[1]!
   const request = await readChangeRequest(commands, localId)
   if (matched[2]) {
-    // Codeup's OpenAPI lists no endpoint that reads the comments of a change request (checked on 2026-11-28); the
-    // change request itself carries the number of comments, which is what the caller gets instead of the discussion.
+    // The comments of a change request are listed by a POST on `…/comments/list`; the change request itself carries
+    // the number of comments, which is what the body reports beside the discussion.
+    const comments = await readComments(commands, localId)
     const body = { ...changeRequestSummary(request), comments: request.totalCommentCount ?? 0,
       unResolvedComments: request.unResolvedCommentCount ?? 0,
-      note: 'Codeup\'s OpenAPI has no endpoint that reads the comments of a change request; only their number is known.' }
-    return { messages: [codeupChangeRequestMessage(request)], body, skipped: 0 }
+      note: 'The comments are the ones the change request carries; a reply of the agent is a comment of its own.' }
+    return { messages: [codeupChangeRequestMessage(request), ...comments.map(codeupCommentMessage)], body, skipped: 0 }
   }
   return { messages: [codeupChangeRequestMessage(request)], body: changeRequestSummary(request), skipped: 0 }
 }
 
 /**
- * Context reader for a Codeup Trigger: it reads the change request the Trigger belongs to, with the number of
- * comments on it.
+ * Context reader for a Codeup Trigger: it reads the change request the Trigger belongs to, with its comments.
  */
 export const codeupThreadContext: ThreadContext<CodeupConfig> = {
   messageId: trigger => trigger.url ?? '',
@@ -170,7 +188,8 @@ export const codeupThreadContext: ThreadContext<CodeupConfig> = {
       return { messages: [], body: { status: 'no_change_request' }, status: 'no_change_request' }
     }
     const request = await readChangeRequest(commands, String(localId))
-    const messages = [codeupChangeRequestMessage(request)]
+    const comments = await readComments(commands, String(localId))
+    const messages = [codeupChangeRequestMessage(request), ...comments.map(codeupCommentMessage)]
     const body = { status: 'change_request', localId: String(localId), messages,
       comments: request.totalCommentCount ?? 0, unResolvedComments: request.unResolvedCommentCount ?? 0 }
     return { messages, next: undefined, body }

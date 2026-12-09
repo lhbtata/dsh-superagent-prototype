@@ -301,7 +301,12 @@ python3 scripts/dsh-superagent restart --profile superagent
 
 ## 10. 日常操作速查
 
-- 查状态：`python3 scripts/dsh-superagent status --profile superagent`
+- **首选（systemd 托管，2026-12-07 起）**：`~/.local/bin/dsh-superagent-ctl.sh {start|stop|restart|status|logs [N]|url [--reveal]|open}`
+  - `start` 幂等；`restart` 会重新生成面板 token；`status` 同时查单元状态、3082 监听、带 token 的管理 API 探活（token 经 **stdin** 传给 curl，不进命令行参数、不进 `ps`）；`logs` 看启动/运行日志（token 自动脱敏）。
+  - **token 不外泄（2026-12-07 修正）**：`url` **默认只给脱敏地址** `http://127.0.0.1:3082/?token=<MASKED>`；要看面板用 `open`——直接在本机浏览器打开，token 不回显、不进剪贴板、不进日志（代价是该地址会进浏览器历史，这是 token 认证的固有行为）；确实需要明文时才显式 `url --reveal`（会打印带 token 的完整地址、留在终端回滚里，用完 `clear`）。脚本化调用请用下面的 `TOK=` 变量法，不要用 `url --reveal` 取值。
+  - 启动包装脚本在 `~/.local/bin/dsh-superagent-boot.sh`（负责 node≥24.9.0 的 PATH、DISPLAY 探测、`dsh-auto-exempt.mjs` 插件豁免、日志落 `.artifacts/`）。
+  - 面板根路径**必须带 token**，否则返回 `401`（页面提示 "dsh web authentication required; reopen the URL printed by dsh web."）。带 token 访问会 **303** 跳转到应用并种下会话 cookie。
+- 查状态（仓库自带脚本，认进程命令行，对 systemd 启动方式同样可用）：`python3 scripts/dsh-superagent status --profile superagent`
 - 提新需求：操作者在靶场仓库 `lhbtata/superagent-sandbox` **发新评论** `@lhbtata-superagent <请求>`（编辑 Issue 正文不触发）。
 - 看进度：面板 `http://127.0.0.1:3082`（Overview / Tickets），或在本机调管理 API（token 按 §2 的方式从启动日志取到变量里用，不回显）：
   ```sh
@@ -521,6 +526,8 @@ systemd-run --user --unit=dsh-superagent --collect \
 - `SuccessExitStatus=130`：仓库脚本 `stop` 发的是 SIGINT（退出码 130），把它列为成功状态，Restart 就不会把刚停掉的实例拉回来。
 - 仓库脚本 `status` / `stop` 按命令行参数识别进程，所以对这种启动方式依旧可用（`scripts/dsh-superagent status --profile superagent` 正常返回 pids 与 health）。
 - 停：`systemctl --user stop dsh-superagent`；看日志：`journalctl --user -u dsh-superagent -n 50 --no-pager`。
+- **2026-12-07 补充**：上面那条 `systemd-run` 命令已封装成 `~/.local/bin/dsh-superagent-boot.sh`（启动包装）+ `~/.local/bin/dsh-superagent-ctl.sh`（start/stop/restart/status/logs/url/open），日志同时落 `.artifacts/dsh-superagent-superagent-<stamp>.log` 与 journal。包装脚本里 dsh 的命令行是 **`dsh --profile superagent --no-open --port 3082`**——注意 `dsh` 的语法是 `dsh [--profile] <name> [options] [app-args...]`，自定义 profile **不能多写一个 `web`**：多写会被当成 app-arg 传给 web app，直接报 `error: too many arguments. Expected 0 arguments but got 1: web.` 并退出 1。
+  - 面板 token 的处置（与 §2 一致）：`ctl.sh url` 默认脱敏、`ctl.sh open` 直接开浏览器、明文只由显式 `url --reveal` 产出；任何 token 都不写入本文档（此处一律 `<PANEL_TOKEN>` 占位）。
 - Watt Toolkit 同样用 `systemd-run --user --unit=watt-toolkit --collect --setenv=DISPLAY=:1 --setenv=XAUTHORITY=/run/user/1000/gdm/Xauthority …` 起 GUI（**加速器模块必须由 GUI 拉起**）。
 - 恢复顺序：先起 Watt Toolkit（保证 GitHub 通路）→ 再起 superagent → `POST /orchestrator/api/setup/check` 刷新 setup 判定（GitHub 通路恢复后必须触发一次，否则 setup 会保留 `agentCliSignedOut`）。
 
@@ -557,7 +564,12 @@ systemd-run --user --unit=dsh-superagent --collect \
 
 ### 14.3 踩坑
 
-- **Codeup OpenAPI 没有读评论的接口**。GET/POST `…/changeRequests/<id>/comments` 都是 404，GitLab 风格路径在 `openapi-rdc` 上 307、在 `codeup.aliyun.com` 上 403。所以 `observeComments` 默认关，Source 读变更请求本身和评论数；回复走 POST `content` + `comment_type=GLOBAL_COMMENT`，这条是通的。
+- ~~**Codeup OpenAPI 没有读评论的接口**。GET/POST `…/changeRequests/<id>/comments` 都是 404，GitLab 风格路径在 `openapi-rdc` 上 307、在 `codeup.aliyun.com` 上 403。~~ **（2026-12-09 更正：这条结论是错的，探针用错了方法。）**
+  - 读评论的接口是 **POST `…/changeRequests/<id>/comments/list`**，body `{"commentType":"GLOBAL_COMMENT","state":"OPENED"}`。出处：阿里云官方 Yunxiao MCP Server（`aliyun/alibabacloud-devops-mcp-server`，`operations/codeup/changeRequestComments.ts`）。用 live token 实测通过：能读到 MR #17 上的两条评论正文（含嵌套回复）。
+  - 之前"没有接口"的错觉来自三点：① 只试了 GET（这个路径只认 POST）；② 试的路径少了 `/list` 后缀；③ 没有去找官方 SDK/MCP 的实现来对照。**教训：判断"接口不存在"之前，先查官方 SDK / MCP Server / OpenAPI 元数据，别只靠猜路径。**
+  - 评论正文是 JSON 字符串，markup 在 `htmlValue`；回复以 `child_comments_list` 挂在父评论下。`resolved` 是**过滤器**（传 `true` 返回未解决以外的空集），所以不传。
+  - 现状（2026-12-09 起）：`observeComments=true`（设置版本 26，12-08 打开），Source 每轮读**所有 opened 变更请求**的评论——包括 agent 自己提的 MR，因为人的回复就写在 agent 的 MR 上。回复仍走 POST `…/comments` + `content` + `comment_type=GLOBAL_COMMENT`。
+  - 仍未覆盖：`INLINE_COMMENT`（diff 行内评论）读不到，需要 patchset 参数。
 - **列表和详情的字段名不一样**：列表给 `state`/`createdAt`，详情给 `status`/`createTime`。Source 把两套名字合成一套。
 - **变更请求列表是组织级的**，仓库用 `projectIds` 查询参数指定；`state` 只认小写 `opened`/`closed`/`merged`/`all`，写成大写会被忽略并返回全部。
 - **账号 id 的正则一开始太窄**（`[A-Za-z0-9._-]+`），Codeup 的显示名是邮箱，装不下操作者的 `lhbtata@163.com`。已放宽成 `[A-Za-z0-9._:@-]{1,120}`。

@@ -86,7 +86,7 @@ function MandateDetails({ ticket, actor }: { ticket: TicketPageView; actor: stri
       <span className="dt-row-meta"><span>{valueLabel(t, 'source', mandate.actor.source)} · {actor}</span><When at={decision.at} /></span>
     </button>],
     [t('term.decision'), <div className="dt-kv-stack">
-      <span>{decisionMark(t, decision.outcome).label}</span>
+      <span>{decisionMark(t, decision.outcome, decision.reason).label}</span>
       <Hint>{reasonLabel(t, decision.reason)}</Hint>
       {decision.rules.map(rule => <Hint key={rule.id}>{t(rule.matched ? 'ruleMatched' : 'ruleUnmatched', { rule: rule.name,
         reason: rule.reason })}</Hint>)}

@@ -35,3 +35,10 @@ it('marks each Thread stage, Source state and Decision outcome', () => {
     ['续做', 'success', 'done', 'refresh'], ['停止', 'danger', 'idle', 'stop'], ['忽略', 'neutral', 'idle', 'dismiss'],
     ['未完成', 'warning', 'warning', 'alert'], ['忽略（可接单，仅观察）', 'warning', 'idle', 'dismiss']])
 })
+
+it('marks an ignore that went to a Ticket as routed, not ignored', () => {
+  expect(decisionMark(t, 'ignore', [{ code: 'routed', values: { ticket: 'abc' } }])).toEqual({ label: '已转工单', tone: 'info', dot: 'done',
+    icon: 'inbox' })
+  expect(decisionMark(t, 'ignore', [{ code: 'said', values: { text: '不用管' } }]).label).toBe('忽略')
+  expect(decisionMark(t, 'ignore', undefined).label).toBe('忽略')
+})
